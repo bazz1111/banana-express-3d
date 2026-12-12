@@ -20,12 +20,35 @@ test('native camera hull retains every projected truck silhouette without empty 
   for(const edge of ['min','max'])for(const axis of ['x','y'])assert.ok(Math.abs(actual[edge][axis]-hull[edge][axis])<1e-5,'The hull is the exact native projected envelope');
  }
 });
-test('camera rider bounds retain an actual skin vertex as the height support',async()=>{
- assert.equal(typeof api.cameraRiderBounds,'function');
- const {scene:rider}=await loadNativeGlb(new URL('../assets/export/riderSkinned.glb',import.meta.url));rider.position.set(2,.3,-1);rider.updateMatrixWorld(true);
- const actual=new THREE.Box3().setFromObject(rider,true),measured=api.cameraRiderBounds(rider);
- assert.ok(actual.min.distanceTo(measured.box.min)<1e-6&&actual.max.distanceTo(measured.box.max)<1e-6);
- assert.ok(Math.abs(measured.top.y-actual.max.y)<1e-6,'Use the painted skin top, not a bone approximation');
+test('camera bounds match the animated native vertices without repeating Three.js skinning per vertex', async () => {
+ const {scene: rider} = await loadNativeGlb(new URL('../assets/export/riderSkinned.glb', import.meta.url));
+ const skin = rider.getObjectByName('BananaTripoHeroSkin');
+ const leg = skin.skeleton.bones.find(bone => bone.name.endsWith('RightUpLeg'));
+ const readVertex = skin.getVertexPosition;
+ const expectedTop = new THREE.Vector3();
+ const vertex = new THREE.Vector3();
+ let reads = 0;
+ skin.getVertexPosition = function (index, target) {
+  reads++;
+  const position = readVertex.call(this, index, target);
+  vertex.copy(position).applyMatrix4(this.matrixWorld);
+  if (vertex.y > expectedTop.y) expectedTop.copy(vertex);
+  return position;
+ };
+ rider.position.set(2, .3, -1);
+ rider.rotation.set(.1, .4, -.17);
+ for (const angle of [0, .6, -1.1]) {
+  leg.rotation.x = angle;
+  rider.updateMatrixWorld(true);
+  expectedTop.set(0, -Infinity, 0);
+  const actual = new THREE.Box3().setFromObject(rider, true);
+  const readsBefore = reads;
+  const measured = api.cameraRiderBounds(rider);
+  assert.ok(actual.min.distanceTo(measured.box.min) < 1e-6);
+  assert.ok(actual.max.distanceTo(measured.box.max) < 1e-6);
+  assert.ok(measured.top.distanceTo(expectedTop) < 1e-6);
+  assert.equal(reads - readsBefore, 0, 'Reuse joint transforms for this native skinned mesh');
+ }
 });
 test('canonical same-lane and road-edge kicks retain a feasible rear-quarter view',async()=>{
  const [bike,rider,cargo,truck]=await Promise.all(['bicycle','riderSkinned','bananaRack','truck'].map(name=>loadNativeGlb(new URL(`../assets/export/${name}.glb`,import.meta.url))));

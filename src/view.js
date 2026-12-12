@@ -443,39 +443,45 @@ export class GameView {
     if(!ready)target.x-=cameraSide*THREE.MathUtils.lerp(1.5,1.2,portrait);
     target.y+=g.jumpHeight;
     let fov=ready?52:52+clamp((g.speed-12)*.34,0,7);
-    const cameraDelta=g.phase==='paused'||g.phase==='finished'?0:Math.min(visualDt,.1);
+    const cameraPaused=g.phase==='paused'||g.phase==='finished';
+    const cameraDelta=cameraPaused?0:Math.min(visualDt,.1);
     const flying=g.obstacles.filter(o=>o.kicked&&o.flight<1.2&&this.obstacleModels.has(o.id)).sort((a,b)=>a.flight-b.flight)[0];
     const preview=!flying&&g.charge>.05?kickTarget(g,KICK.range+g.speed*KICK.charge):null;
     const framed=flying??preview;
     if(framed||this.kickCamera.weight>.0001||this.kickCamera.retreat>.001||(this.kickCamera.lastFov??fov)-fov>.05){
-      this.player.updateWorldMatrix(true,true);
-      const riderBounds=cameraRiderBounds(this.rider),heroBox=riderBounds.box.union(new THREE.Box3().setFromObject(this.bike,true));
-      if(this.cargoRopes.visible)heroBox.union(new THREE.Box3().setFromObject(this.cargoRopes,true));
-      for(const m of this.cargoGroups)if(m.count){m.computeBoundingBox();heroBox.union(new THREE.Box3().setFromObject(m));}
-      const vehicleModel=framed?this.obstacleModels.get(framed.id):null;
-      const vehicleBox=vehicleModel?new THREE.Box3().setFromObject(vehicleModel,true):null;
-      let vehiclePoints=vehicleModel?this.cameraSupports[framed.type]:null;
-      let vehicleMatrix=vehicleModel?.matrixWorld.clone();
-      if(preview&&vehicleBox){
-        // Anticipate the release position during the wind-up instead of cutting
-        // to a distant vehicle, or waiting for the first impact frame to reframe.
-        const shift=worldAt(this.course,g.s+5,preview.lane,0,g.s).sub(vehicleModel.position);
-        vehicleBox.translate(shift);vehicleMatrix.setPosition(vehicleModel.position.clone().add(shift));
+      const shot={desired,target,fov,camera:this.camera,flight:framed?(flying?.flight??0):Infinity,
+        kickSide:flying?.kickSide??g.kickSide,delta:cameraDelta,reducedMotion:!this.motion,paused:cameraPaused};
+      const vehicleModel=framed&&this.obstacleModels.get(framed.id);
+      // Only a live vehicle shot needs geometry. Recovery still updates the
+      // lens and retreat, and a paused redraw can reuse the existing camera.
+      if(vehicleModel&&!cameraPaused){
+        this.player.updateWorldMatrix(true,true);
+        const riderBounds=cameraRiderBounds(this.rider);
+        const heroBox=riderBounds.box.union(new THREE.Box3().setFromObject(this.bike,true));
+        if(this.cargoRopes.visible)heroBox.union(new THREE.Box3().setFromObject(this.cargoRopes,true));
+        for(const mesh of this.cargoGroups)if(mesh.count)heroBox.union(new THREE.Box3().setFromObject(mesh));
+        const vehicleBox=new THREE.Box3().setFromObject(vehicleModel,true);
+        let vehiclePoints=this.cameraSupports[framed.type];
+        const vehicleMatrix=vehicleModel.matrixWorld.clone();
+        if(preview){
+          // Frame the expected release position as the rider winds up.
+          const shift=worldAt(this.course,g.s+5,preview.lane,0,g.s).sub(vehicleModel.position);
+          vehicleBox.translate(shift);vehicleMatrix.setPosition(vehicleModel.position.clone().add(shift));
+        }
+        if(vehiclePoints){
+          const body=this.physics.vehicles.get(framed.id),side=shot.kickSide;
+          const velocity=flying?body?.linvel():null,spin=flying?body?.angvel():null,center=body?.localCom();
+          const impulse=this.kickImpulse;
+          const linear=velocity?new THREE.Vector3(velocity.x,velocity.y,velocity.z-g.speed):new THREE.Vector3(-side*impulse.outward,impulse.up,impulse.forward);
+          const angular=spin?new THREE.Vector3(spin.x,spin.y,spin.z):new THREE.Vector3(1.2,0,side*impulse.roll);
+          vehiclePoints=anticipatedSupport(vehiclePoints,vehicleMatrix,new THREE.Vector3(center?.x??0,center?.y??1.3,center?.z??0),linear,angular);
+        }
+        const wheelCenters=this.wheels.map(w=>w.getWorldPosition(new THREE.Vector3()));
+        const below=new THREE.Vector3(0,-.36,0).applyQuaternion(this.player.quaternion);
+        const subjectPoints=[riderBounds.top,...wheelCenters.map(p=>p.clone().add(below))];
+        Object.assign(shot,{vehicleBox,heroBox,vehiclePoints,subjectPoints,wheelCenters});
       }
-      if(vehiclePoints){
-        const body=this.physics.vehicles.get(framed.id),side=flying?.kickSide??g.kickSide;
-        const velocity=flying?body?.linvel():null,spin=flying?body?.angvel():null,center=body?.localCom();
-        const impulse=this.kickImpulse;
-        const linear=velocity?new THREE.Vector3(velocity.x,velocity.y,velocity.z-g.speed):new THREE.Vector3(-side*impulse.outward,impulse.up,impulse.forward);
-        const angular=spin?new THREE.Vector3(spin.x,spin.y,spin.z):new THREE.Vector3(1.2,0,side*impulse.roll);
-        vehiclePoints=anticipatedSupport(vehiclePoints,vehicleMatrix,new THREE.Vector3(center?.x??0,center?.y??1.3,center?.z??0),linear,angular);
-        vehicleMatrix=undefined;
-      }
-      const wheelCenters=this.wheels.map(w=>w.getWorldPosition(new THREE.Vector3())),below=new THREE.Vector3(0,-.36,0).applyQuaternion(this.player.quaternion);
-      const subjectPoints=[riderBounds.top,...wheelCenters.map(p=>p.clone().add(below))];
-      fov=this.kickCamera.adjust({desired,target,fov,camera:this.camera,vehicleBox,heroBox,flight:framed?(flying?.flight??0):Infinity,
-        vehiclePoints,vehicleMatrix,subjectPoints,wheelCenters,kickSide:flying?.kickSide??g.kickSide,
-        delta:cameraDelta,reducedMotion:!this.motion,paused:g.phase==='paused'||g.phase==='finished'});
+      fov=this.kickCamera.adjust(shot);
     }
     this.cameraFollow.update(this.camera,desired,target,fov,cameraDelta);this.cameraReady=true;
     this.lookTarget.copy(this.cameraFollow.target);
