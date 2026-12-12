@@ -15,12 +15,43 @@ export function cameraHull(root){
   for(const face of hull.faces){let edge=face.edge;do{support.add(edge.head().point);edge=edge.next;}while(edge!==face.edge);}
   return support.size?[...support]:points;
 }
+
+// Evaluate the same weighted vertices as SkinnedMesh.getVertexPosition. A
+// camera bounds scan can reuse each joint transform across the whole mesh.
+function visitSkinnedPositions(mesh, point, visit) {
+  const {position, skinIndex, skinWeight}=mesh.geometry.attributes;
+  const {bones, boneInverses}=mesh.skeleton;
+  const jointTransforms=bones.map((bone, i)=>new THREE.Matrix4()
+    .multiplyMatrices(bone.matrixWorld, boneInverses[i]).multiply(mesh.bindMatrix).elements);
+  const toWorld=new THREE.Matrix4().multiplyMatrices(mesh.matrixWorld, mesh.bindMatrixInverse);
+
+  for(let i=0;i<position.count;i++){
+    const x=position.getX(i), y=position.getY(i), z=position.getZ(i);
+    point.set(0,0,0);
+    for(let j=0;j<4;j++){
+      const weight=skinWeight.getComponent(i,j);
+      if(weight===0)continue;
+      const m=jointTransforms[skinIndex.getComponent(i,j)];
+      point.x+=weight*(m[0]*x+m[4]*y+m[8]*z+m[12]);
+      point.y+=weight*(m[1]*x+m[5]*y+m[9]*z+m[13]);
+      point.z+=weight*(m[2]*x+m[6]*y+m[10]*z+m[14]);
+    }
+    visit(point.applyMatrix4(toWorld));
+  }
+}
+
 export function cameraRiderBounds(root){
   root.updateWorldMatrix(true,true);
   const box=new THREE.Box3(),top=new THREE.Vector3(0,-Infinity,0),point=new THREE.Vector3();
-  root.traverseVisible(mesh=>{if(!mesh.isMesh)return;
+  const include=p=>{box.expandByPoint(p);if(p.y>top.y)top.copy(p);};
+  root.traverseVisible(mesh=>{
+    if(!mesh.isMesh)return;
+    if(mesh.isSkinnedMesh&&!mesh.geometry.morphAttributes.position?.length){
+      visitSkinnedPositions(mesh,point,include);
+      return;
+    }
     for(let i=0;i<mesh.geometry.attributes.position.count;i++){
-      mesh.getVertexPosition(i,point).applyMatrix4(mesh.matrixWorld);box.expandByPoint(point);if(point.y>top.y)top.copy(point);
+      include(mesh.getVertexPosition(i,point).applyMatrix4(mesh.matrixWorld));
     }
   });
   return {box,top};
